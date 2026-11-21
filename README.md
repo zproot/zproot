@@ -24,8 +24,10 @@ zproot is a work in progress. The core tracer is being written from scratch in Z
 | M6: Android seccomp / SIGSYS | done |
 | M7: aarch64-linux-android build | done |
 | M8: Android APK with path redirect | done |
-| M9: Rootfs prefix, Alpine install | in progress |
-| M10: PT_INTERP loader | in progress |
+| M9: Rootfs prefix, Alpine install | implemented; device verification pending |
+| M10: PT_INTERP loader | implemented; device verification pending |
+
+The M9/M10 implementations and native build checks are in place. End-to-end validation of Alpine installation and dynamically linked guest execution on an Android device or emulator remains pending; the Android repository's CI workflow runs the Gradle tests and APK build.
 
 The APK lives at [zproot/zproot-android](https://github.com/zproot/zproot-android). If you need something usable today, use [pr](https://github.com/oonid/pr) or [Termux](https://github.com/termux/termux-app).
 
