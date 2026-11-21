@@ -1,16 +1,24 @@
 const std = @import("std");
 const linux = std.os.linux;
+const builtin = @import("builtin");
+const layout = @import("layout.zig");
 
 const PT_LOAD: u32 = 1;
+const ET_DYN: u16 = 3;
+const PF_X: u32 = 1;
+const PF_W: u32 = 2;
+const PF_R: u32 = 4;
 
-const PROT_READ: u32 = 0x1;
-const PROT_WRITE: u32 = 0x2;
-const PROT_EXEC: u32 = 0x4;
-
-const MAP_PRIVATE: u32 = 0x02;
-const MAP_FIXED: u32 = 0x10;
-const MAP_ANONYMOUS: u32 = 0x20;
-
+const PROT_NONE: usize = 0;
+const PROT_READ: usize = 1;
+const PROT_WRITE: usize = 2;
+const PROT_EXEC: usize = 4;
+const MAP_PRIVATE: usize = 0x02;
+const MAP_ANONYMOUS: usize = 0x20;
+const MAP_FAILED_BOUND: isize = -4095;
+const PAGE_SIZE: u64 = 4096;
+const MAX_PHDRS: usize = 128;
+const MAX_INTERP_SPAN: u64 = 128 * 1024 * 1024;
 const AT_NULL: u64 = 0;
 const AT_BASE: u64 = 7;
 
@@ -49,171 +57,313 @@ fn exitNow(code: u8) noreturn {
     unreachable;
 }
 
+fn syscallFailed(result: usize) bool {
+    const signed: isize = @bitCast(result);
+    return signed < 0 and signed >= MAP_FAILED_BOUND;
+}
+
 fn openRead(path: [*:0]const u8) ?i32 {
-    const fd = linux.syscall3(.openat, AT_FDCWD, @intFromPtr(path), @as(usize, 0));
-    const s: isize = @bitCast(fd);
-    if (s < 0) return null;
-    return @intCast(s);
+    const result = linux.syscall3(.openat, AT_FDCWD, @intFromPtr(path), 0);
+    if (syscallFailed(result)) return null;
+    return @intCast(result);
 }
 
-fn preadFd(fd: i32, buf: []u8, off: u64) ?usize {
-    const ret = linux.syscall6(.pread64, @intCast(fd), @intFromPtr(buf.ptr), buf.len, off, 0, 0);
-    const s: isize = @bitCast(ret);
-    if (s < 0) return null;
-    return @intCast(s);
+fn closeFd(fd: i32) void {
+    _ = linux.syscall1(.close, @intCast(fd));
 }
 
-fn mmapFile(fd: i32, addr: usize, len: usize, prot: u32, off: u64) bool {
-    const ret = linux.syscall6(
-        .mmap,
-        addr,
-        len,
-        prot,
-        MAP_PRIVATE | MAP_FIXED,
+fn preadSome(fd: i32, address: usize, length: usize, offset: u64) ?usize {
+    const result = linux.syscall6(
+        .pread64,
         @intCast(fd),
-        off,
-    );
-    const s: isize = @bitCast(ret);
-    return s >= 0;
-}
-
-fn mmapAnon(addr: usize, len: usize, prot: u32) bool {
-    const ret = linux.syscall6(
-        .mmap,
-        addr,
-        len,
-        prot,
-        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
-        @as(usize, 0),
+        address,
+        length,
+        @intCast(offset),
+        0,
         0,
     );
-    const s: isize = @bitCast(ret);
-    return s >= 0;
+    if (syscallFailed(result)) return null;
+    return result;
+}
+
+fn readExact(fd: i32, destination: []u8, offset: u64) bool {
+    var done: usize = 0;
+    while (done < destination.len) {
+        const n = preadSome(fd, @intFromPtr(destination.ptr) + done, destination.len - done, offset + done) orelse return false;
+        if (n == 0) return false;
+        done += n;
+    }
+    return true;
+}
+
+fn alignDown(value: u64) u64 {
+    return value & ~(PAGE_SIZE - 1);
+}
+
+fn alignUp(value: u64) ?u64 {
+    if (value > std.math.maxInt(u64) - (PAGE_SIZE - 1)) return null;
+    return (value + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+}
+
+fn addChecked(a: u64, b: u64) ?u64 {
+    return std.math.add(u64, a, b) catch null;
+}
+
+fn expectedMachine() u16 {
+    return switch (builtin.cpu.arch) {
+        .aarch64 => 183,
+        .x86_64 => 62,
+        else => 0,
+    };
+}
+
+fn envpFromStack(sp: usize) ?[*]?[*:0]u8 {
+    const stack: [*]usize = @ptrFromInt(sp);
+    const argc = stack[0];
+    if (argc > 4096) return null;
+    return @ptrCast(@alignCast(&stack[1 + argc + 1]));
 }
 
 fn findEnv(envp: [*]?[*:0]u8, key: []const u8) ?[*:0]const u8 {
     var i: usize = 0;
-    while (envp[i]) |e| : (i += 1) {
-        const s = std.mem.span(e);
-        if (s.len > key.len and s[key.len] == '=' and
-            std.mem.eql(u8, s[0..key.len], key))
+    while (i < 4096) : (i += 1) {
+        const entry = envp[i] orelse return null;
+        const value = std.mem.span(entry);
+        if (value.len > key.len and value[key.len] == '=' and
+            std.mem.eql(u8, value[0..key.len], key))
         {
-            return @ptrCast(e + key.len + 1);
+            return @ptrCast(entry + key.len + 1);
         }
     }
     return null;
 }
 
-fn countEnv(envp: [*]?[*:0]u8) usize {
-    var i: usize = 0;
-    while (envp[i] != null) : (i += 1) {}
-    return i;
+fn auxvFromStack(sp: usize) ?[*]u64 {
+    const stack: [*]usize = @ptrFromInt(sp);
+    const argc = stack[0];
+    if (argc > 4096) return null;
+    const envp: [*]?[*:0]u8 = @ptrCast(@alignCast(&stack[1 + argc + 1]));
+    var count: usize = 0;
+    while (count < 4096 and envp[count] != null) : (count += 1) {}
+    if (count == 4096) return null;
+    const after_env: [*]usize = @ptrCast(envp);
+    return @ptrCast(@alignCast(&after_env[count + 1]));
 }
 
-fn stackArgc(sp: usize) usize {
-    const p: [*]usize = @ptrFromInt(sp);
-    return p[0];
+fn elfHeaderValid(header: *const Elf64_Ehdr) bool {
+    if (header.e_ident[0] != 0x7f or header.e_ident[1] != 'E' or
+        header.e_ident[2] != 'L' or header.e_ident[3] != 'F') return false;
+    if (header.e_ident[4] != 2 or header.e_ident[5] != 1) return false;
+    if (header.e_type != ET_DYN or header.e_version != 1) return false;
+    if (header.e_ehsize != @sizeOf(Elf64_Ehdr)) return false;
+    if (header.e_phentsize != @sizeOf(Elf64_Phdr)) return false;
+    if (header.e_phnum == 0 or header.e_phnum > MAX_PHDRS) return false;
+    const machine = expectedMachine();
+    return machine != 0 and header.e_machine == machine;
 }
 
-fn stackEnvp(sp: usize) [*]?[*:0]u8 {
-    const argc = stackArgc(sp);
-    const p: [*]usize = @ptrFromInt(sp);
-    return @ptrCast(@alignCast(&p[1 + argc + 1]));
+fn segmentProt(flags: u32) usize {
+    var prot: usize = PROT_NONE;
+    if (flags & PF_R != 0) prot |= PROT_READ;
+    if (flags & PF_W != 0) prot |= PROT_WRITE;
+    if (flags & PF_X != 0) prot |= PROT_EXEC;
+    return prot;
 }
 
-fn stackAuxv(sp: usize) [*]u64 {
-    const envp = stackEnvp(sp);
-    const env_count = countEnv(envp);
-    const after: [*]usize = @ptrCast(envp);
-    return @ptrCast(@alignCast(&after[env_count + 1]));
+fn mapAnonymous(length: usize) ?usize {
+    const result = linux.syscall6(
+        .mmap,
+        0,
+        length,
+        PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS,
+        std.math.maxInt(usize),
+        0,
+    );
+    if (syscallFailed(result)) return null;
+    return result;
 }
 
-export fn loaderMain(sp: usize) callconv(.c) noreturn {
-    const envp = stackEnvp(sp);
-    const real_interp = findEnv(envp, "ZPROOT_REAL_INTERP") orelse exitNow(127);
+fn unmap(address: usize, length: usize) bool {
+    const result = linux.syscall2(.munmap, address, length);
+    return !syscallFailed(result);
+}
 
-    const fd = openRead(real_interp) orelse exitNow(127);
+fn protect(address: usize, length: usize, prot: usize) bool {
+    const result = linux.syscall3(.mprotect, address, length, prot);
+    return !syscallFailed(result);
+}
 
-    var ehdr: Elf64_Ehdr = undefined;
-    if (preadFd(fd, std.mem.asBytes(&ehdr), 0) == null) exitNow(127);
-    if (ehdr.e_ident[0] != 0x7f or ehdr.e_ident[1] != 'E' or
-        ehdr.e_ident[2] != 'L' or ehdr.e_ident[3] != 'F') exitNow(127);
-    if (ehdr.e_phnum == 0) exitNow(127);
+fn mapRealInterpreter(fd: i32, header: *const Elf64_Ehdr, phdrs: []const Elf64_Phdr) ?struct { start: usize, bias: u64 } {
+    const alignment = layout.loadBiasAlignment(phdrs) orelse return null;
+    if (alignment > MAX_INTERP_SPAN) return null;
+    var min_page: u64 = std.math.maxInt(u64);
+    var max_page: u64 = 0;
+    var load_count: usize = 0;
 
-    var load_base: u64 = 0;
-    var found_base = false;
-
-    var i: u16 = 0;
-    while (i < ehdr.e_phnum) : (i += 1) {
-        var ph: Elf64_Phdr = undefined;
-        const off = ehdr.e_phoff + @as(u64, i) * @sizeOf(Elf64_Phdr);
-        if (preadFd(fd, std.mem.asBytes(&ph), off) == null) exitNow(127);
+    for (phdrs) |ph| {
         if (ph.p_type != PT_LOAD) continue;
-
-        var prot: u32 = 0;
-        if (ph.p_flags & 0x1 != 0) prot |= PROT_READ;
-        if (ph.p_flags & 0x2 != 0) prot |= PROT_WRITE;
-        if (ph.p_flags & 0x4 != 0) prot |= PROT_EXEC;
-
-        const page: u64 = 0x1000;
-        const offset_page = ph.p_offset & ~(page - 1);
-        const map_addr: usize = @intCast(ph.p_vaddr - (ph.p_offset - offset_page));
-        const map_len: usize = @intCast((ph.p_offset - offset_page) + ph.p_memsz);
-
-        if (!found_base) {
-            load_base = ph.p_vaddr - ph.p_offset;
-            found_base = true;
-        }
-
-        if (ph.p_filesz > 0) {
-            if (!mmapFile(fd, map_addr, map_len, prot, offset_page)) exitNow(127);
-        } else {
-            if (!mmapAnon(map_addr, map_len, prot)) exitNow(127);
-        }
+        if (ph.p_filesz > ph.p_memsz) return null;
+        const end = addChecked(ph.p_vaddr, ph.p_memsz) orelse return null;
+        if (ph.p_memsz == 0) continue;
+        const end_page = alignUp(end) orelse return null;
+        const start_page = alignDown(ph.p_vaddr);
+        min_page = @min(min_page, start_page);
+        max_page = @max(max_page, end_page);
+        load_count += 1;
+    }
+    if (load_count == 0 or max_page <= min_page) return null;
+    const span = max_page - min_page;
+    if (span > MAX_INTERP_SPAN or span > @as(u64, std.math.maxInt(usize))) return null;
+    const reservation_size = addChecked(span, alignment) orelse return null;
+    if (reservation_size > @as(u64, std.math.maxInt(usize))) return null;
+    const reservation = mapAnonymous(@intCast(reservation_size)) orelse return null;
+    const base = @as(u64, reservation);
+    if (base < min_page) {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    }
+    const bias_candidate = base - min_page;
+    const bias = layout.alignUpTo(bias_candidate, alignment) orelse {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    };
+    const start_u64 = addChecked(bias, min_page) orelse {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    };
+    const start = @as(usize, @intCast(start_u64));
+    const end_u64 = addChecked(start_u64, span) orelse {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    };
+    const reservation_end = addChecked(base, reservation_size) orelse {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    };
+    if (start_u64 < base or end_u64 > reservation_end or (start_u64 - base) % PAGE_SIZE != 0) {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    }
+    const prefix_len = start_u64 - base;
+    const suffix_len = reservation_end - end_u64;
+    if (suffix_len != 0 and !unmap(@intCast(end_u64), @intCast(suffix_len))) {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    }
+    if (prefix_len != 0 and !unmap(reservation, @intCast(prefix_len))) {
+        _ = unmap(reservation, @intCast(reservation_size));
+        return null;
+    }
+    if (bias % alignment != 0) {
+        _ = unmap(start, @intCast(span));
+        return null;
     }
 
-    if (!found_base) exitNow(127);
-
-    const auxv = stackAuxv(sp);
-    var k: usize = 0;
-    while (true) : (k += 2) {
-        const key = auxv[k];
-        if (key == AT_NULL) break;
-        if (key == AT_BASE) {
-            auxv[k + 1] = load_base;
-            break;
-        }
+    for (phdrs) |ph| {
+        if (ph.p_type != PT_LOAD or ph.p_filesz == 0) continue;
+        const offset_in_mapping = ph.p_vaddr - min_page;
+        const destination = std.math.add(usize, start, @intCast(offset_in_mapping)) catch return null;
+        const length: usize = @intCast(ph.p_filesz);
+        if (!readExact(fd, @as([*]u8, @ptrFromInt(destination))[0..length], ph.p_offset)) return null;
     }
 
-    const entry: usize = @intCast(ehdr.e_entry);
-    const entry_fn: *const fn () callconv(.c) noreturn = @ptrFromInt(entry);
-    entry_fn();
+    // Anonymous pages start zeroed, so bytes in p_memsz beyond p_filesz are the ELF BSS.
+    // Apply the union of segment permissions to each page to handle page-sharing segments.
+    if (!protect(start, @intCast(span), PROT_NONE)) return null;
+    var page_offset: u64 = 0;
+    while (page_offset < span) {
+        const virtual_page = min_page + page_offset;
+        var prot: usize = PROT_NONE;
+        for (phdrs) |ph| {
+            if (ph.p_type != PT_LOAD or ph.p_memsz == 0) continue;
+            const segment_start = alignDown(ph.p_vaddr);
+            const segment_end = alignUp(addChecked(ph.p_vaddr, ph.p_memsz) orelse return null) orelse return null;
+            if (virtual_page >= segment_start and virtual_page < segment_end) prot |= segmentProt(ph.p_flags);
+        }
+        if (prot != PROT_NONE) {
+            const address = start + @as(usize, @intCast(page_offset));
+            if (!protect(address, @intCast(PAGE_SIZE), prot)) return null;
+        }
+        page_offset += PAGE_SIZE;
+    }
+
+    const entry = addChecked(bias, header.e_entry) orelse return null;
+    if (entry < start_u64 or entry >= end_u64) return null;
+    return .{ .start = start, .bias = bias };
 }
 
-const builtin = @import("builtin");
-const arch = builtin.cpu.arch;
+fn transferToInterpreter(entry: usize, initial_sp: usize) noreturn {
+    if (builtin.cpu.arch == .aarch64) {
+        asm volatile (
+            \\ mov sp, %[initial_sp]
+            \\ br %[entry]
+            :
+            : [initial_sp] "r" (initial_sp),
+              [entry] "r" (entry),
+            : .{ .memory = true });
+    } else if (builtin.cpu.arch == .x86_64) {
+        asm volatile (
+            \\ mov %[initial_sp], %rsp
+            \\ jmp *%[entry]
+            :
+            : [initial_sp] "r" (initial_sp),
+              [entry] "r" (entry),
+            : .{ .memory = true });
+    } else {
+        exitNow(126);
+    }
+    unreachable;
+}
+
+pub export fn loaderMain(initial_sp: usize) callconv(.c) noreturn {
+    if (@as(u64, initial_sp) % 16 != 0) exitNow(126);
+    const envp = envpFromStack(initial_sp) orelse exitNow(127);
+    const real_interp = findEnv(envp, "ZPROOT_REAL_INTERP") orelse exitNow(127);
+    const fd = openRead(real_interp) orelse exitNow(127);
+    defer closeFd(fd);
+
+    var header: Elf64_Ehdr = undefined;
+    if (!readExact(fd, std.mem.asBytes(&header), 0) or !elfHeaderValid(&header)) exitNow(127);
+    const phdr_bytes = std.math.mul(usize, @intCast(header.e_phnum), @sizeOf(Elf64_Phdr)) catch exitNow(127);
+    const phdr_end = std.math.add(u64, header.e_phoff, @intCast(phdr_bytes)) catch exitNow(127);
+    if (phdr_end > 16 * 1024 * 1024) exitNow(127);
+
+    var phdrs: [MAX_PHDRS]Elf64_Phdr = undefined;
+    const used_phdrs = phdrs[0..@intCast(header.e_phnum)];
+    if (!readExact(fd, std.mem.sliceAsBytes(used_phdrs), header.e_phoff)) exitNow(127);
+
+    const loaded = mapRealInterpreter(fd, &header, used_phdrs) orelse exitNow(127);
+    const auxv = auxvFromStack(initial_sp) orelse exitNow(127);
+    var saw_base = false;
+    var i: usize = 0;
+    while (i < 256) : (i += 1) {
+        const kind = auxv[i * 2];
+        if (kind == AT_NULL) break;
+        if (kind == AT_BASE) {
+            auxv[i * 2 + 1] = loaded.bias;
+            saw_base = true;
+        }
+    }
+    if (!saw_base) exitNow(127);
+
+    const entry = std.math.add(u64, loaded.bias, header.e_entry) catch exitNow(127);
+    closeFd(fd);
+    transferToInterpreter(@intCast(entry), initial_sp);
+}
 
 pub export fn _start() callconv(.naked) noreturn {
-    if (arch == .aarch64) {
+    if (builtin.cpu.arch == .aarch64) {
         asm volatile (
             \\ mov x0, sp
             \\ b loaderMain
         );
-    } else if (arch == .x86_64) {
+    } else if (builtin.cpu.arch == .x86_64) {
         asm volatile (
             \\ mov %rsp, %rdi
             \\ jmp loaderMain
         );
-    } else if (arch == .arm) {
-        asm volatile (
-            \\ mov r0, sp
-            \\ b loaderMain
-        );
-    } else if (arch == .x86) {
-        asm volatile (
-            \\ mov %esp, %eax
-            \\ push %eax
-            \\ call loaderMain
-        );
-    } else @compileError("unsupported arch for loader entry");
+    } else {
+        @compileError("PT_INTERP loader currently supports aarch64 and x86_64 only");
+    }
 }
