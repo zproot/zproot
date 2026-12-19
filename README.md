@@ -1,6 +1,6 @@
 # zproot
 
-Android app that runs Linux distributions via a clean-room Zig reimplementation of [PRoot](https://github.com/proot-me/proot) — no root, no Termux required.
+Android and iOS app that runs Linux distributions via a clean-room Zig reimplementation of [PRoot](https://github.com/proot-me/proot) — no root, no Termux, no jailbreak needed.
 
 ## What it does
 
