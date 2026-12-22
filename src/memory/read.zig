@@ -9,7 +9,7 @@ fn processVm(pid: types.pid_t, remote_addr: u64, local_buf: []u8) !usize {
         .iov_len = local_buf.len,
     };
     var remote_iov = types.iovec{
-        .iov_base = @as(?*anyopaque, @ptrFromInt(remote_addr)),
+        .iov_base = @as(?*anyopaque, @ptrFromInt(@as(usize, @intCast(remote_addr)))),
         .iov_len = local_buf.len,
     };
     const ret = linux.syscall6(
@@ -27,7 +27,7 @@ fn processVm(pid: types.pid_t, remote_addr: u64, local_buf: []u8) !usize {
 
 fn peekAligned(pid: types.pid_t, addr: u64) !u64 {
     const aligned = addr & ~@as(u64, 7);
-    const ret = ptrace.call(ptrace.PTRACE_PEEKDATA, pid, aligned, 0);
+    const ret = ptrace.call(ptrace.PTRACE_PEEKDATA, pid, @intCast(aligned), 0);
     const signed: isize = @bitCast(ret);
     if (signed < 0 and signed > -4096) return error.PtraceFailed;
     return ret;

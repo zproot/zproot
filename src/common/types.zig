@@ -41,3 +41,31 @@ pub const user_regs_struct = extern struct {
     fs: u64,
     gs: u64,
 };
+
+/// 32-bit ARM (EABI) register set returned by PTRACE_GETREGSET NT_PRSTATUS.
+/// uregs[0..12] = r0..r12, [13] = sp, [14] = lr, [15] = pc, [16] = cpsr,
+/// [17] = orig_r0.
+pub const arm_user_regs = extern struct {
+    uregs: [18]u32,
+};
+
+/// 32-bit x86 register set returned by PTRACE_GETREGS.
+pub const x86_user_regs = extern struct {
+    ebx: u32,
+    ecx: u32,
+    edx: u32,
+    esi: u32,
+    edi: u32,
+    ebp: u32,
+    eax: u32,
+    xds: u32,
+    xes: u32,
+    xfs: u32,
+    xgs: u32,
+    orig_eax: u32,
+    eip: u32,
+    xcs: u32,
+    eflags: u32,
+    esp: u32,
+    xss: u32,
+};

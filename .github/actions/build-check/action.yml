@@ -1,0 +1,17 @@
+name: zproot build check
+description: Format check, unit tests and native builds for zproot
+runs:
+  using: composite
+  steps:
+    - name: Format check
+      shell: bash
+      run: zig fmt --check src build.zig
+    - name: Unit tests
+      shell: bash
+      run: zig build test
+    - name: Build tracer and loader
+      shell: bash
+      run: zig build
+    - name: Cross-compile for Android
+      shell: bash
+      run: zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseSafe

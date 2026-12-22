@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a bug in the tracer, loader, or build
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste code from GPL projects. zproot is a clean-room MIT project.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - ptrace tracer (zproot)
+        - PT_INTERP loader (zproot-loader)
+        - path rewriting
+        - seccomp / SIGSYS
+        - build or CI
+        - other
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      options:
+        - aarch64 Android
+        - aarch64 Linux musl
+        - x86_64 Linux host
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result and logs
+      render: shell
+    validations:
+      required: true

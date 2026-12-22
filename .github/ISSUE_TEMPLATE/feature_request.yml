@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest an improvement to zproot
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What does zproot not do yet?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How should it work? Base it on the Linux man pages and the ELF spec.
+    validations:
+      required: true
+  - type: checkboxes
+    id: cleanroom
+    attributes:
+      label: Clean-room
+      options:
+        - label: I have not read the source of proot, termux-proot, proot-distro or oonid/pr.
+          required: true

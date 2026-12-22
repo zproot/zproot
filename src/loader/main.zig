@@ -24,6 +24,9 @@ const AT_BASE: u64 = 7;
 
 const AT_FDCWD: usize = @bitCast(@as(isize, -100));
 
+const is_64 = @sizeOf(usize) == 8;
+const elf_class: u8 = if (is_64) 2 else 1;
+
 const Elf64_Ehdr = extern struct {
     e_ident: [16]u8,
     e_type: u16,
@@ -52,6 +55,37 @@ const Elf64_Phdr = extern struct {
     p_align: u64,
 };
 
+const Elf32_Ehdr = extern struct {
+    e_ident: [16]u8,
+    e_type: u16,
+    e_machine: u16,
+    e_version: u32,
+    e_entry: u32,
+    e_phoff: u32,
+    e_shoff: u32,
+    e_flags: u32,
+    e_ehsize: u16,
+    e_phentsize: u16,
+    e_phnum: u16,
+    e_shentsize: u16,
+    e_shnum: u16,
+    e_shstrndx: u16,
+};
+
+const Elf32_Phdr = extern struct {
+    p_type: u32,
+    p_offset: u32,
+    p_vaddr: u32,
+    p_paddr: u32,
+    p_filesz: u32,
+    p_memsz: u32,
+    p_flags: u32,
+    p_align: u32,
+};
+
+const ElfHeader = if (is_64) Elf64_Ehdr else Elf32_Ehdr;
+const ElfPhdr = if (is_64) Elf64_Phdr else Elf32_Phdr;
+
 fn exitNow(code: u8) noreturn {
     _ = linux.syscall1(.exit_group, @as(usize, code));
     unreachable;
@@ -73,15 +107,8 @@ fn closeFd(fd: i32) void {
 }
 
 fn preadSome(fd: i32, address: usize, length: usize, offset: u64) ?usize {
-    const result = linux.syscall6(
-        .pread64,
-        @intCast(fd),
-        address,
-        length,
-        @intCast(offset),
-        0,
-        0,
-    );
+    // std.os.linux.pread splits the 64-bit offset correctly on 32-bit ABIs.
+    const result = linux.pread(fd, @ptrFromInt(address), length, @intCast(offset));
     if (syscallFailed(result)) return null;
     return result;
 }
@@ -113,6 +140,8 @@ fn expectedMachine() u16 {
     return switch (builtin.cpu.arch) {
         .aarch64 => 183,
         .x86_64 => 62,
+        .arm => 40,
+        .x86 => 3,
         else => 0,
     };
 }
@@ -138,7 +167,7 @@ fn findEnv(envp: [*]?[*:0]u8, key: []const u8) ?[*:0]const u8 {
     return null;
 }
 
-fn auxvFromStack(sp: usize) ?[*]u64 {
+fn auxvFromStack(sp: usize) ?[*]usize {
     const stack: [*]usize = @ptrFromInt(sp);
     const argc = stack[0];
     if (argc > 4096) return null;
@@ -150,13 +179,13 @@ fn auxvFromStack(sp: usize) ?[*]u64 {
     return @ptrCast(@alignCast(&after_env[count + 1]));
 }
 
-fn elfHeaderValid(header: *const Elf64_Ehdr) bool {
+fn elfHeaderValid(header: *const ElfHeader) bool {
     if (header.e_ident[0] != 0x7f or header.e_ident[1] != 'E' or
         header.e_ident[2] != 'L' or header.e_ident[3] != 'F') return false;
-    if (header.e_ident[4] != 2 or header.e_ident[5] != 1) return false;
+    if (header.e_ident[4] != elf_class or header.e_ident[5] != 1) return false;
     if (header.e_type != ET_DYN or header.e_version != 1) return false;
-    if (header.e_ehsize != @sizeOf(Elf64_Ehdr)) return false;
-    if (header.e_phentsize != @sizeOf(Elf64_Phdr)) return false;
+    if (header.e_ehsize != @sizeOf(ElfHeader)) return false;
+    if (header.e_phentsize != @sizeOf(ElfPhdr)) return false;
     if (header.e_phnum == 0 or header.e_phnum > MAX_PHDRS) return false;
     const machine = expectedMachine();
     return machine != 0 and header.e_machine == machine;
@@ -171,15 +200,27 @@ fn segmentProt(flags: u32) usize {
 }
 
 fn mapAnonymous(length: usize) ?usize {
-    const result = linux.syscall6(
-        .mmap,
-        0,
-        length,
-        PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS,
-        std.math.maxInt(usize),
-        0,
-    );
+    const result = if (is_64)
+        linux.syscall6(
+            .mmap,
+            0,
+            length,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            std.math.maxInt(usize),
+            0,
+        )
+    else
+        // 32-bit Linux uses mmap2 and takes the file offset in 4 KiB pages.
+        linux.syscall6(
+            .mmap2,
+            0,
+            length,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            std.math.maxInt(usize),
+            0,
+        );
     if (syscallFailed(result)) return null;
     return result;
 }
@@ -194,7 +235,7 @@ fn protect(address: usize, length: usize, prot: usize) bool {
     return !syscallFailed(result);
 }
 
-fn mapRealInterpreter(fd: i32, header: *const Elf64_Ehdr, phdrs: []const Elf64_Phdr) ?struct { start: usize, bias: u64 } {
+fn mapRealInterpreter(fd: i32, header: *const ElfHeader, phdrs: []const ElfPhdr) ?struct { start: usize, bias: u64 } {
     const alignment = layout.loadBiasAlignment(phdrs) orelse return null;
     if (alignment > MAX_INTERP_SPAN) return null;
     var min_page: u64 = std.math.maxInt(u64);
@@ -203,11 +244,14 @@ fn mapRealInterpreter(fd: i32, header: *const Elf64_Ehdr, phdrs: []const Elf64_P
 
     for (phdrs) |ph| {
         if (ph.p_type != PT_LOAD) continue;
-        if (ph.p_filesz > ph.p_memsz) return null;
-        const end = addChecked(ph.p_vaddr, ph.p_memsz) orelse return null;
-        if (ph.p_memsz == 0) continue;
+        const p_vaddr: u64 = @intCast(ph.p_vaddr);
+        const p_memsz: u64 = @intCast(ph.p_memsz);
+        const p_filesz: u64 = @intCast(ph.p_filesz);
+        if (p_filesz > p_memsz) return null;
+        const end = addChecked(p_vaddr, p_memsz) orelse return null;
+        if (p_memsz == 0) continue;
         const end_page = alignUp(end) orelse return null;
-        const start_page = alignDown(ph.p_vaddr);
+        const start_page = alignDown(p_vaddr);
         min_page = @min(min_page, start_page);
         max_page = @max(max_page, end_page);
         load_count += 1;
@@ -262,10 +306,13 @@ fn mapRealInterpreter(fd: i32, header: *const Elf64_Ehdr, phdrs: []const Elf64_P
 
     for (phdrs) |ph| {
         if (ph.p_type != PT_LOAD or ph.p_filesz == 0) continue;
-        const offset_in_mapping = ph.p_vaddr - min_page;
+        const p_vaddr: u64 = @intCast(ph.p_vaddr);
+        const p_offset: u64 = @intCast(ph.p_offset);
+        const p_filesz: u64 = @intCast(ph.p_filesz);
+        const offset_in_mapping = p_vaddr - min_page;
         const destination = std.math.add(usize, start, @intCast(offset_in_mapping)) catch return null;
-        const length: usize = @intCast(ph.p_filesz);
-        if (!readExact(fd, @as([*]u8, @ptrFromInt(destination))[0..length], ph.p_offset)) return null;
+        const length: usize = @intCast(p_filesz);
+        if (!readExact(fd, @as([*]u8, @ptrFromInt(destination))[0..length], p_offset)) return null;
     }
 
     // Anonymous pages start zeroed, so bytes in p_memsz beyond p_filesz are the ELF BSS.
@@ -276,9 +323,11 @@ fn mapRealInterpreter(fd: i32, header: *const Elf64_Ehdr, phdrs: []const Elf64_P
         const virtual_page = min_page + page_offset;
         var prot: usize = PROT_NONE;
         for (phdrs) |ph| {
-            if (ph.p_type != PT_LOAD or ph.p_memsz == 0) continue;
-            const segment_start = alignDown(ph.p_vaddr);
-            const segment_end = alignUp(addChecked(ph.p_vaddr, ph.p_memsz) orelse return null) orelse return null;
+            const p_vaddr: u64 = @intCast(ph.p_vaddr);
+            const p_memsz: u64 = @intCast(ph.p_memsz);
+            if (ph.p_type != PT_LOAD or p_memsz == 0) continue;
+            const segment_start = alignDown(p_vaddr);
+            const segment_end = alignUp(addChecked(p_vaddr, p_memsz) orelse return null) orelse return null;
             if (virtual_page >= segment_start and virtual_page < segment_end) prot |= segmentProt(ph.p_flags);
         }
         if (prot != PROT_NONE) {
@@ -288,7 +337,8 @@ fn mapRealInterpreter(fd: i32, header: *const Elf64_Ehdr, phdrs: []const Elf64_P
         page_offset += PAGE_SIZE;
     }
 
-    const entry = addChecked(bias, header.e_entry) orelse return null;
+    const e_entry: u64 = @intCast(header.e_entry);
+    const entry = addChecked(bias, e_entry) orelse return null;
     if (entry < start_u64 or entry >= end_u64) return null;
     return .{ .start = start, .bias = bias };
 }
@@ -310,6 +360,22 @@ fn transferToInterpreter(entry: usize, initial_sp: usize) noreturn {
             : [initial_sp] "r" (initial_sp),
               [entry] "r" (entry),
             : .{ .memory = true });
+    } else if (builtin.cpu.arch == .arm) {
+        asm volatile (
+            \\ mov sp, %[initial_sp]
+            \\ bx %[entry]
+            :
+            : [initial_sp] "r" (initial_sp),
+              [entry] "r" (entry),
+            : .{ .memory = true });
+    } else if (builtin.cpu.arch == .x86) {
+        asm volatile (
+            \\ mov %[initial_sp], %esp
+            \\ jmp *%[entry]
+            :
+            : [initial_sp] "r" (initial_sp),
+              [entry] "r" (entry),
+            : .{ .memory = true });
     } else {
         exitNow(126);
     }
@@ -317,21 +383,22 @@ fn transferToInterpreter(entry: usize, initial_sp: usize) noreturn {
 }
 
 pub export fn loaderMain(initial_sp: usize) callconv(.c) noreturn {
-    if (@as(u64, initial_sp) % 16 != 0) exitNow(126);
+    const required_align: usize = if (is_64) 16 else 4;
+    if (initial_sp % required_align != 0) exitNow(126);
     const envp = envpFromStack(initial_sp) orelse exitNow(127);
     const real_interp = findEnv(envp, "ZPROOT_REAL_INTERP") orelse exitNow(127);
     const fd = openRead(real_interp) orelse exitNow(127);
     defer closeFd(fd);
 
-    var header: Elf64_Ehdr = undefined;
+    var header: ElfHeader = undefined;
     if (!readExact(fd, std.mem.asBytes(&header), 0) or !elfHeaderValid(&header)) exitNow(127);
-    const phdr_bytes = std.math.mul(usize, @intCast(header.e_phnum), @sizeOf(Elf64_Phdr)) catch exitNow(127);
-    const phdr_end = std.math.add(u64, header.e_phoff, @intCast(phdr_bytes)) catch exitNow(127);
+    const phdr_bytes = std.math.mul(usize, @intCast(header.e_phnum), @sizeOf(ElfPhdr)) catch exitNow(127);
+    const phdr_end = std.math.add(u64, @intCast(header.e_phoff), @intCast(phdr_bytes)) catch exitNow(127);
     if (phdr_end > 16 * 1024 * 1024) exitNow(127);
 
-    var phdrs: [MAX_PHDRS]Elf64_Phdr = undefined;
+    var phdrs: [MAX_PHDRS]ElfPhdr = undefined;
     const used_phdrs = phdrs[0..@intCast(header.e_phnum)];
-    if (!readExact(fd, std.mem.sliceAsBytes(used_phdrs), header.e_phoff)) exitNow(127);
+    if (!readExact(fd, std.mem.sliceAsBytes(used_phdrs), @intCast(header.e_phoff))) exitNow(127);
 
     const loaded = mapRealInterpreter(fd, &header, used_phdrs) orelse exitNow(127);
     const auxv = auxvFromStack(initial_sp) orelse exitNow(127);
@@ -341,13 +408,14 @@ pub export fn loaderMain(initial_sp: usize) callconv(.c) noreturn {
         const kind = auxv[i * 2];
         if (kind == AT_NULL) break;
         if (kind == AT_BASE) {
-            auxv[i * 2 + 1] = loaded.bias;
+            auxv[i * 2 + 1] = @intCast(loaded.bias);
             saw_base = true;
         }
     }
     if (!saw_base) exitNow(127);
 
-    const entry = std.math.add(u64, loaded.bias, header.e_entry) catch exitNow(127);
+    const e_entry: u64 = @intCast(header.e_entry);
+    const entry = std.math.add(u64, loaded.bias, e_entry) catch exitNow(127);
     closeFd(fd);
     transferToInterpreter(@intCast(entry), initial_sp);
 }
@@ -363,7 +431,20 @@ pub export fn _start() callconv(.naked) noreturn {
             \\ mov %rsp, %rdi
             \\ jmp loaderMain
         );
+    } else if (builtin.cpu.arch == .arm) {
+        asm volatile (
+            \\ mov r0, sp
+            \\ b loaderMain
+        );
+    } else if (builtin.cpu.arch == .x86) {
+        asm volatile (
+            \\ mov %esp, %eax
+            \\ and $-16, %esp
+            \\ sub $12, %esp
+            \\ push %eax
+            \\ call loaderMain
+        );
     } else {
-        @compileError("PT_INTERP loader currently supports aarch64 and x86_64 only");
+        @compileError("PT_INTERP loader supports aarch64, x86_64, arm and x86 only");
     }
 }

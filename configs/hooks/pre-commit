@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Install with: ln -s ../../configs/hooks/pre-commit .git/hooks/pre-commit
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+if command -v zig >/dev/null 2>&1; then
+    zig fmt --check src build.zig
+    zig build test
+else
+    echo "pre-commit: zig not found, skipping checks" >&2
+fi
+
+if git diff --cached --name-only | grep -qE '^\.github/CODEOWNERS/'; then
+    echo "pre-commit: CODEOWNERS must be .github/CODEOWNERS, not a folder" >&2
+    exit 1
+fi

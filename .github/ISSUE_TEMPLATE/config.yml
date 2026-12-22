@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Clean-room policy
+    url: https://github.com/zproot/zproot/blob/master/docs/clean-room/clean-room.md
+    about: Read this before you contribute code.
+  - name: Android app
+    url: https://github.com/zproot/zproot-android/issues
+    about: Report app and APK problems in the Android repository.

@@ -1,0 +1,8 @@
+{
+  "zig": "0.16.0",
+  "targets": [
+    { "name": "host", "target": null, "optimize": "Debug" },
+    { "name": "android-aarch64", "target": "aarch64-linux-android", "optimize": "ReleaseSafe" },
+    { "name": "musl-aarch64", "target": "aarch64-linux-musl", "optimize": "ReleaseSafe" }
+  ]
+}

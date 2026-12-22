@@ -2,7 +2,7 @@ const types = @import("../common/types.zig");
 const ptrace = @import("../trace/ptrace.zig");
 
 fn poke(pid: types.pid_t, addr: u64, data: u64) !void {
-    const ret = ptrace.call(ptrace.PTRACE_POKEDATA, pid, addr, data);
+    const ret = ptrace.call(ptrace.PTRACE_POKEDATA, pid, @intCast(addr), @truncate(data));
     if (!ptrace.ok(ret)) return error.PtraceFailed;
 }
 

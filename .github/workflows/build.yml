@@ -10,6 +10,18 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: arm-linux-androideabi
+          - abi: x86_64
+            target: x86_64-linux-android
+          - abi: x86
+            target: x86-linux-android
 
     steps:
       - uses: actions/checkout@v6
@@ -22,22 +34,39 @@ jobs:
       - name: Run unit tests
         run: zig build test
 
-      - name: Build for Android
-        run: zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseSafe
+      - name: Format check
+        run: zig fmt --check src build.zig
+
+      - name: Build for Android (${{ matrix.abi }})
+        run: zig build -Dtarget=${{ matrix.target }} -Doptimize=ReleaseSafe
 
       - name: Verify Android binary
-        run: file zig-out/bin/zproot zig-out/bin/zproot-loader
-
-      - name: Build for musl
-        run: zig build -Dtarget=aarch64-linux-musl -Doptimize=ReleaseSafe
-
-      - name: Verify musl binary
         run: file zig-out/bin/zproot zig-out/bin/zproot-loader
 
       - name: Upload tracer
         uses: actions/upload-artifact@v7
         with:
-          name: zproot-aarch64-linux-android
+          name: zproot-${{ matrix.abi }}
+          path: |
+            zig-out/bin/zproot
+            zig-out/bin/zproot-loader
+
+  musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Build for musl
+        run: zig build -Dtarget=aarch64-linux-musl -Doptimize=ReleaseSafe
+      - name: Verify musl binary
+        run: file zig-out/bin/zproot zig-out/bin/zproot-loader
+      - name: Upload musl artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: zproot-aarch64-linux-musl
           path: |
             zig-out/bin/zproot
             zig-out/bin/zproot-loader
