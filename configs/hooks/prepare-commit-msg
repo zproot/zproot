@@ -1,0 +1,9 @@
+#!/bin/sh
+COMMIT_MSG_FILE=$1
+COMMIT_SOURCE=$2
+
+if [ "$COMMIT_SOURCE" != "merge" ] && [ "$COMMIT_SOURCE" != "squash" ]; then
+  if ! grep -q "Co-Authored-By: codebuff-team" "$COMMIT_MSG_FILE"; then
+    printf "\nCo-Authored-By: codebuff-team <230265278+codebuff-team@users.noreply.github.com>\n" >> "$COMMIT_MSG_FILE"
+  fi
+fi
