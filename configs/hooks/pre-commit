@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Install to .git/hooks/pre-commit:
+#   cp configs/hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+bash scripts/lint/lint.sh
+bash scripts/test/run.sh

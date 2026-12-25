@@ -7,10 +7,12 @@ on:
     branches: [ master ]
   workflow_dispatch:
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
 
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
@@ -19,25 +21,101 @@ jobs:
         with:
           version: 0.16.0
 
-      - name: Run unit tests
+      - name: Unit tests
         run: zig build test
 
-      - name: Build for Android
-        run: zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseSafe
+      - name: Path translation snapshot
+        run: python3 test/snapshots/check.py
 
-      - name: Verify Android binary
-        run: file zig-out/bin/zproot zig-out/bin/zproot-loader
+      - name: Path translation fuzzing
+        run: python3 test/fuzz/fuzz_paths.py
 
-      - name: Build for musl
-        run: zig build -Dtarget=aarch64-linux-musl -Doptimize=ReleaseSafe
+      - name: Path translation benchmark
+        run: zig build path-bench && ./zig-out/bin/path_bench
 
-      - name: Verify musl binary
-        run: file zig-out/bin/zproot zig-out/bin/zproot-loader
+      - name: Shell check
+        run: bash -n build/scripts/common.sh scripts/*/*.sh test/helpers/*.sh test/*/run.sh
 
-      - name: Upload tracer
+  linux-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Build host tracer
+        run: zig build
+
+      - name: Integration tests (real Linux ptrace)
+        run: bash test/integration/run.sh
+
+      - name: Regression tests
+        run: bash test/regression/run.sh
+
+      - name: End-to-end tests
+        run: bash test/e2e/run.sh
+
+  cross-build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: android-aarch64
+            target: aarch64-linux-android
+            optimize: ReleaseSafe
+          - name: android-arm
+            target: arm-linux-android
+            optimize: ReleaseSafe
+          - name: android-x86_64
+            target: x86_64-linux-android
+            optimize: ReleaseSafe
+          - name: android-x86
+            target: x86-linux-android
+            optimize: ReleaseSafe
+          - name: musl-aarch64
+            target: aarch64-linux-musl
+            optimize: ReleaseSafe
+          - name: musl-x86_64
+            target: x86_64-linux-musl
+            optimize: ReleaseSafe
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Build ${{ matrix.name }} (${{ matrix.target }})
+        run: zig build -Dtarget=${{ matrix.target }} -Doptimize=${{ matrix.optimize }}
+
+      - name: Verify ELF artifacts
+        run: |
+          file zig-out/bin/zproot zig-out/bin/zproot-loader
+          readelf -h zig-out/bin/zproot | grep -E 'Class:|Machine:|Type:'
+
+      - name: Create checksums
+        run: |
+          cd zig-out/bin
+          sha256sum zproot zproot-loader > SHA256SUMS
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: zproot-aarch64-linux-android
+          name: zproot-${{ matrix.name }}
           path: |
             zig-out/bin/zproot
             zig-out/bin/zproot-loader
+            zig-out/bin/SHA256SUMS
+
+  ci-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-zproot
+      - name: Run CI check script
+        run: bash scripts/ci/check.sh

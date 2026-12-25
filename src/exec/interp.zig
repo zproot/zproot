@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
 
 const PT_LOAD: u32 = 1;
@@ -320,6 +321,7 @@ test "ELF header validation rejects unsupported and malformed layouts" {
 }
 
 test "patching a hard-link alias leaves source bytes intact" {
+    if (builtin.os.tag != .linux) return;
     const pid = linux.syscall0(.getpid);
     var src_buf: [128]u8 = undefined;
     var dst_buf: [128]u8 = undefined;

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "zig_version": "0.16.0",
+  "builds": [
+    {
+      "name": "android-aarch64",
+      "target": "aarch64-linux-android",
+      "optimize": "ReleaseSafe",
+      "artifacts": ["zproot", "zproot-loader"]
+    },
+    {
+      "name": "android-arm",
+      "target": "arm-linux-android",
+      "optimize": "ReleaseSafe",
+      "artifacts": ["zproot", "zproot-loader"]
+    },
+    {
+      "name": "android-x86_64",
+      "target": "x86_64-linux-android",
+      "optimize": "ReleaseSafe",
+      "artifacts": ["zproot", "zproot-loader"]
+    },
+    {
+      "name": "android-x86",
+      "target": "x86-linux-android",
+      "optimize": "ReleaseSafe",
+      "artifacts": ["zproot", "zproot-loader"]
+    },
+    {
+      "name": "musl-aarch64",
+      "target": "aarch64-linux-musl",
+      "optimize": "ReleaseSafe",
+      "artifacts": ["zproot", "zproot-loader"]
+    },
+    {
+      "name": "host",
+      "target": "native",
+      "optimize": "Debug",
+      "artifacts": ["zproot", "zproot-loader"]
+    }
+  ]
+}

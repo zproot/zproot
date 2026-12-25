@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Clean-room policy
+    url: https://github.com/zproot/zproot/blob/master/docs/clean-room/clean-room.md
+    about: Read before submitting code or patches.

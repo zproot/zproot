@@ -23,6 +23,22 @@ fn skipAndReturn(pid: types.pid_t, ret_val: u64) !void {
         regs.pc += 4;
         ret = ptrace.call(ptrace.PTRACE_SETREGSET, pid, sig.NT_PRSTATUS, @intFromPtr(&iov));
         if (!ptrace.ok(ret)) return error.PtraceFailed;
+    } else if (arch == .arm) {
+        var regs: types.user_regs_arm = undefined;
+        var ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
+        regs.uregs[0] = @intCast(ret_val);
+        regs.uregs[15] += 4; // ARM-mode instruction; Thumb uses 2.
+        ret = ptrace.call(ptrace.PTRACE_SETREGS, pid, 0, @intFromPtr(&regs));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
+    } else if (arch == .x86) {
+        var regs: types.user_regs_i386 = undefined;
+        var ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
+        regs.eax = @intCast(ret_val);
+        regs.eip += 2; // int $0x80 syscall trap
+        ret = ptrace.call(ptrace.PTRACE_SETREGS, pid, 0, @intFromPtr(&regs));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
     } else {
         var regs: types.user_regs_struct = undefined;
         var ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs));

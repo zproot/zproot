@@ -40,26 +40,65 @@ pub const Regs = if (arch == .x86_64) struct {
     pub fn sp(self: @This()) u64 {
         return self.raw.sp;
     }
+} else if (arch == .arm) struct {
+    raw: types.user_regs_arm,
+
+    pub fn nr(self: @This()) u64 {
+        return self.raw.nr();
+    }
+
+    pub fn arg(self: @This(), i: u8) u64 {
+        return self.raw.arg(i);
+    }
+
+    pub fn sp(self: @This()) u64 {
+        return self.raw.sp();
+    }
+} else if (arch == .x86) struct {
+    raw: types.user_regs_i386,
+
+    pub fn nr(self: @This()) u64 {
+        return self.raw.nr();
+    }
+
+    pub fn arg(self: @This(), i: u8) u64 {
+        return self.raw.arg(i);
+    }
+
+    pub fn sp(self: @This()) u64 {
+        return self.raw.sp();
+    }
 } else @compileError("zproot: unsupported architecture");
 
 pub fn get(pid: types.pid_t) !Regs {
     var regs: Regs = undefined;
-    if (arch == .x86_64) {
-        const ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs.raw));
-        if (!ptrace.ok(ret)) return error.PtraceFailed;
-    } else {
+    if (arch == .aarch64) {
         var iov = types.iovec{
             .iov_base = @as(?*anyopaque, @ptrCast(&regs.raw)),
             .iov_len = @sizeOf(types.user_pt_regs),
         };
         const ret = ptrace.call(ptrace.PTRACE_GETREGSET, pid, sig.NT_PRSTATUS, @intFromPtr(&iov));
         if (!ptrace.ok(ret)) return error.PtraceFailed;
+    } else {
+        const ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs.raw));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
     }
     return regs;
 }
 
 pub fn setArg(pid: types.pid_t, i: u8, value: u64) !void {
-    if (arch == .x86_64) {
+    if (arch == .aarch64) {
+        var regs: types.user_pt_regs = undefined;
+        var iov = types.iovec{
+            .iov_base = @as(?*anyopaque, @ptrCast(&regs)),
+            .iov_len = @sizeOf(types.user_pt_regs),
+        };
+        var ret = ptrace.call(ptrace.PTRACE_GETREGSET, pid, sig.NT_PRSTATUS, @intFromPtr(&iov));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
+        regs.regs[i] = value;
+        ret = ptrace.call(ptrace.PTRACE_SETREGSET, pid, sig.NT_PRSTATUS, @intFromPtr(&iov));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
+    } else if (arch == .x86_64) {
         var regs: types.user_regs_struct = undefined;
         var ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs));
         if (!ptrace.ok(ret)) return error.PtraceFailed;
@@ -74,16 +113,27 @@ pub fn setArg(pid: types.pid_t, i: u8, value: u64) !void {
         }
         ret = ptrace.call(ptrace.PTRACE_SETREGS, pid, 0, @intFromPtr(&regs));
         if (!ptrace.ok(ret)) return error.PtraceFailed;
-    } else {
-        var regs: types.user_pt_regs = undefined;
-        var iov = types.iovec{
-            .iov_base = @as(?*anyopaque, @ptrCast(&regs)),
-            .iov_len = @sizeOf(types.user_pt_regs),
-        };
-        var ret = ptrace.call(ptrace.PTRACE_GETREGSET, pid, sig.NT_PRSTATUS, @intFromPtr(&iov));
+    } else if (arch == .arm) {
+        var regs: types.user_regs_arm = undefined;
+        var ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs));
         if (!ptrace.ok(ret)) return error.PtraceFailed;
-        regs.regs[i] = value;
-        ret = ptrace.call(ptrace.PTRACE_SETREGSET, pid, sig.NT_PRSTATUS, @intFromPtr(&iov));
+        regs.uregs[i] = @intCast(value);
+        ret = ptrace.call(ptrace.PTRACE_SETREGS, pid, 0, @intFromPtr(&regs));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
+    } else if (arch == .x86) {
+        var regs: types.user_regs_i386 = undefined;
+        var ret = ptrace.call(ptrace.PTRACE_GETREGS, pid, 0, @intFromPtr(&regs));
+        if (!ptrace.ok(ret)) return error.PtraceFailed;
+        switch (i) {
+            0 => regs.ebx = @intCast(value),
+            1 => regs.ecx = @intCast(value),
+            2 => regs.edx = @intCast(value),
+            3 => regs.esi = @intCast(value),
+            4 => regs.edi = @intCast(value),
+            5 => regs.ebp = @intCast(value),
+            else => unreachable,
+        }
+        ret = ptrace.call(ptrace.PTRACE_SETREGS, pid, 0, @intFromPtr(&regs));
         if (!ptrace.ok(ret)) return error.PtraceFailed;
     }
 }

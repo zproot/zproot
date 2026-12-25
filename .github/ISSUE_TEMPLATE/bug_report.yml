@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a tracer, loader, or build failure on Linux or Android.
+labels: [bug]
+body:
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target architecture
+      options:
+        - aarch64-linux-android
+        - arm-linux-android
+        - x86_64-linux-android
+        - x86-linux-android
+        - aarch64-linux-musl
+        - x86_64-linux-musl
+        - other Linux
+    validations:
+      required: true
+  - type: input
+    id: zig-version
+    attributes:
+      label: Zig version
+      placeholder: "0.16.0"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and rootfs layout
+      description: Include the exact zproot invocation and whether the guest binary is static or dynamic.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output / strace excerpt
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true

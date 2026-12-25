@@ -3,13 +3,16 @@ const linux = std.os.linux;
 const types = @import("../common/types.zig");
 const ptrace = @import("../trace/ptrace.zig");
 
+const word_size = @sizeOf(usize);
+
 fn processVm(pid: types.pid_t, remote_addr: u64, local_buf: []u8) !usize {
+    if (remote_addr > std.math.maxInt(usize)) return error.InvalidAddress;
     var local_iov = types.iovec{
         .iov_base = @as(?*anyopaque, @ptrCast(local_buf.ptr)),
         .iov_len = local_buf.len,
     };
     var remote_iov = types.iovec{
-        .iov_base = @as(?*anyopaque, @ptrFromInt(remote_addr)),
+        .iov_base = @as(?*anyopaque, @ptrFromInt(@as(usize, @intCast(remote_addr)))),
         .iov_len = local_buf.len,
     };
     const ret = linux.syscall6(
@@ -25,12 +28,12 @@ fn processVm(pid: types.pid_t, remote_addr: u64, local_buf: []u8) !usize {
     return ret;
 }
 
-fn peekAligned(pid: types.pid_t, addr: u64) !u64 {
-    const aligned = addr & ~@as(u64, 7);
-    const ret = ptrace.call(ptrace.PTRACE_PEEKDATA, pid, aligned, 0);
+fn peekAligned(pid: types.pid_t, addr: u64) !usize {
+    const aligned = addr & ~@as(u64, word_size - 1);
+    const ret = ptrace.call(ptrace.PTRACE_PEEKDATA, pid, @intCast(aligned), 0);
     const signed: isize = @bitCast(ret);
     if (signed < 0 and signed > -4096) return error.PtraceFailed;
-    return ret;
+    return @truncate(ret);
 }
 
 pub fn cstring(pid: types.pid_t, addr: u64, buf: []u8) ![]u8 {
@@ -41,27 +44,27 @@ pub fn cstring(pid: types.pid_t, addr: u64, buf: []u8) ![]u8 {
         return error.PathTooLong;
     } else |_| {}
 
-    const align_offset: usize = @intCast(addr & 7);
-    var word_addr = addr & ~@as(u64, 7);
-    var w: u64 = 0;
+    const align_offset: usize = @intCast(addr & (word_size - 1));
+    var word_addr = addr & ~@as(u64, word_size - 1);
+    var w: usize = 0;
     var byte_in_word: usize = align_offset;
     var i: usize = 0;
 
     while (i < buf.len) {
         if (byte_in_word == 0) {
             w = peekAligned(pid, word_addr) catch return error.PtraceFailed;
-            word_addr += 8;
+            word_addr += word_size;
         }
         const byte: u8 = @truncate(w);
         buf[i] = byte;
         if (byte == 0) return buf[0..i];
         w >>= 8;
-        byte_in_word = (byte_in_word + 1) % 8;
+        byte_in_word = (byte_in_word + 1) % word_size;
         i += 1;
     }
     return error.PathTooLong;
 }
 
 pub fn word(pid: types.pid_t, addr: u64) !u64 {
-    return peekAligned(pid, addr);
+    return @intCast(try peekAligned(pid, addr));
 }

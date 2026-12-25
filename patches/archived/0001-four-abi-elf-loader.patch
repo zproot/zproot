@@ -1,0 +1,302 @@
+--- a/src/loader/main.zig
++++ b/src/loader/main.zig
+@@ -23,6 +23,35 @@
+ const AT_BASE: u64 = 7;
+ 
+ const AT_FDCWD: usize = @bitCast(@as(isize, -100));
++const is_64 = @sizeOf(usize) == 8;
++
++const Elf32_Ehdr = extern struct {
++    e_ident: [16]u8,
++    e_type: u16,
++    e_machine: u16,
++    e_version: u32,
++    e_entry: u32,
++    e_phoff: u32,
++    e_shoff: u32,
++    e_flags: u32,
++    e_ehsize: u16,
++    e_phentsize: u16,
++    e_phnum: u16,
++    e_shentsize: u16,
++    e_shnum: u16,
++    e_shstrndx: u16,
++};
++
++const Elf32_Phdr = extern struct {
++    p_type: u32,
++    p_offset: u32,
++    p_vaddr: u32,
++    p_paddr: u32,
++    p_filesz: u32,
++    p_memsz: u32,
++    p_flags: u32,
++    p_align: u32,
++};
+ 
+ const Elf64_Ehdr = extern struct {
+     e_ident: [16]u8,
+@@ -52,6 +81,30 @@
+     p_align: u64,
+ };
+ 
++const RawEhdr = if (is_64) Elf64_Ehdr else Elf32_Ehdr;
++const RawPhdr = if (is_64) Elf64_Phdr else Elf32_Phdr;
++
++const Ehdr = struct {
++    e_type: u16,
++    e_machine: u16,
++    e_version: u32,
++    e_entry: u64,
++    e_phoff: u64,
++    e_ehsize: u16,
++    e_phentsize: u16,
++    e_phnum: u16,
++};
++
++const Phdr = struct {
++    p_type: u32,
++    p_flags: u32,
++    p_offset: u64,
++    p_vaddr: u64,
++    p_filesz: u64,
++    p_memsz: u64,
++    p_align: u64,
++};
++
+ fn exitNow(code: u8) noreturn {
+     _ = linux.syscall1(.exit_group, @as(usize, code));
+     unreachable;
+@@ -113,6 +166,8 @@
+     return switch (builtin.cpu.arch) {
+         .aarch64 => 183,
+         .x86_64 => 62,
++        .arm => 40,
++        .x86 => 3,
+         else => 0,
+     };
+ }
+@@ -138,7 +193,7 @@
+     return null;
+ }
+ 
+-fn auxvFromStack(sp: usize) ?[*]u64 {
++fn auxvFromStack(sp: usize) ?[*]usize {
+     const stack: [*]usize = @ptrFromInt(sp);
+     const argc = stack[0];
+     if (argc > 4096) return null;
+@@ -150,16 +205,68 @@
+     return @ptrCast(@alignCast(&after_env[count + 1]));
+ }
+ 
+-fn elfHeaderValid(header: *const Elf64_Ehdr) bool {
+-    if (header.e_ident[0] != 0x7f or header.e_ident[1] != 'E' or
+-        header.e_ident[2] != 'L' or header.e_ident[3] != 'F') return false;
+-    if (header.e_ident[4] != 2 or header.e_ident[5] != 1) return false;
+-    if (header.e_type != ET_DYN or header.e_version != 1) return false;
+-    if (header.e_ehsize != @sizeOf(Elf64_Ehdr)) return false;
+-    if (header.e_phentsize != @sizeOf(Elf64_Phdr)) return false;
+-    if (header.e_phnum == 0 or header.e_phnum > MAX_PHDRS) return false;
+-    const machine = expectedMachine();
+-    return machine != 0 and header.e_machine == machine;
++fn readEhdr(fd: i32) ?Ehdr {
++    var raw: RawEhdr = undefined;
++    if (!readExact(fd, std.mem.asBytes(&raw), 0)) return null;
++    if (raw.e_ident[0] != 0x7f or raw.e_ident[1] != 'E' or
++        raw.e_ident[2] != 'L' or raw.e_ident[3] != 'F') return null;
++    if (raw.e_ident[4] != (if (is_64) 2 else 1)) return null;
++    if (raw.e_ident[5] != 1 or raw.e_ident[6] != 1) return null;
++    if (raw.e_type != ET_DYN or raw.e_version != 1) return null;
++    if (raw.e_ehsize != @sizeOf(RawEhdr) or raw.e_phentsize != @sizeOf(RawPhdr)) return null;
++    if (raw.e_phnum == 0 or raw.e_phnum > MAX_PHDRS) return null;
++    if (raw.e_machine != expectedMachine()) return null;
++    return .{
++        .e_type = raw.e_type,
++        .e_machine = raw.e_machine,
++        .e_version = raw.e_version,
++        .e_entry = raw.e_entry,
++        .e_phoff = raw.e_phoff,
++        .e_ehsize = raw.e_ehsize,
++        .e_phentsize = raw.e_phentsize,
++        .e_phnum = raw.e_phnum,
++    };
++}
++
++fn readPhdrs(fd: i32, header: Ehdr, out: []Phdr) ?[]Phdr {
++    const phdr_bytes = std.math.mul(u64, header.e_phnum, @as(u64, @sizeOf(RawPhdr))) catch return null;
++    const phdr_end = std.math.add(u64, header.e_phoff, phdr_bytes) catch return null;
++    if (phdr_end > 16 * 1024 * 1024) return null;
++
++    const count = @as(usize, header.e_phnum);
++    if (out.len < count) return null;
++    if (is_64) {
++        var raw: [MAX_PHDRS]Elf64_Phdr = undefined;
++        const used = raw[0..count];
++        if (!readExact(fd, std.mem.sliceAsBytes(used), header.e_phoff)) return null;
++        for (used, 0..) |ph, i| {
++            out[i] = .{
++                .p_type = ph.p_type,
++                .p_flags = ph.p_flags,
++                .p_offset = ph.p_offset,
++                .p_vaddr = ph.p_vaddr,
++                .p_filesz = ph.p_filesz,
++                .p_memsz = ph.p_memsz,
++                .p_align = ph.p_align,
++            };
++        }
++    } else {
++        var raw: [MAX_PHDRS]Elf32_Phdr = undefined;
++        const used = raw[0..count];
++        if (!readExact(fd, std.mem.sliceAsBytes(used), header.e_phoff)) return null;
++        for (used, 0..) |ph, i| {
++            out[i] = .{
++                .p_type = ph.p_type,
++                .p_flags = ph.p_flags,
++                .p_offset = ph.p_offset,
++                .p_vaddr = ph.p_vaddr,
++                .p_filesz = ph.p_filesz,
++                .p_memsz = ph.p_memsz,
++                .p_align = ph.p_align,
++            };
++        }
++    }
++    return out[0..count];
+ }
+ 
+ fn segmentProt(flags: u32) usize {
+@@ -171,8 +278,16 @@
+ }
+ 
+ fn mapAnonymous(length: usize) ?usize {
+-    const result = linux.syscall6(
++    const result = if (is_64) linux.syscall6(
+         .mmap,
++        0,
++        length,
++        PROT_READ | PROT_WRITE,
++        MAP_PRIVATE | MAP_ANONYMOUS,
++        std.math.maxInt(usize),
++        0,
++    ) else linux.syscall6(
++        .mmap2,
+         0,
+         length,
+         PROT_READ | PROT_WRITE,
+@@ -194,7 +309,7 @@
+     return !syscallFailed(result);
+ }
+ 
+-fn mapRealInterpreter(fd: i32, header: *const Elf64_Ehdr, phdrs: []const Elf64_Phdr) ?struct { start: usize, bias: u64 } {
++fn mapRealInterpreter(fd: i32, header: *const Ehdr, phdrs: []const Phdr) ?struct { start: usize, bias: u64 } {
+     const alignment = layout.loadBiasAlignment(phdrs) orelse return null;
+     if (alignment > MAX_INTERP_SPAN) return null;
+     var min_page: u64 = std.math.maxInt(u64);
+@@ -232,11 +347,19 @@
+         _ = unmap(reservation, @intCast(reservation_size));
+         return null;
+     };
++    if (start_u64 > @as(u64, std.math.maxInt(usize))) {
++        _ = unmap(reservation, @intCast(reservation_size));
++        return null;
++    }
+     const start = @as(usize, @intCast(start_u64));
+     const end_u64 = addChecked(start_u64, span) orelse {
+         _ = unmap(reservation, @intCast(reservation_size));
+         return null;
+     };
++    if (end_u64 > @as(u64, std.math.maxInt(usize))) {
++        _ = unmap(reservation, @intCast(reservation_size));
++        return null;
++    }
+     const reservation_end = addChecked(base, reservation_size) orelse {
+         _ = unmap(reservation, @intCast(reservation_size));
+         return null;
+@@ -289,7 +412,7 @@
+     }
+ 
+     const entry = addChecked(bias, header.e_entry) orelse return null;
+-    if (entry < start_u64 or entry >= end_u64) return null;
++    if (entry < start_u64 or entry >= end_u64 or entry > @as(u64, std.math.maxInt(usize))) return null;
+     return .{ .start = start, .bias = bias };
+ }
+ 
+@@ -310,8 +433,22 @@
+             : [initial_sp] "r" (initial_sp),
+               [entry] "r" (entry),
+             : .{ .memory = true });
+-    } else {
+-        exitNow(126);
++    } else if (builtin.cpu.arch == .arm) {
++        asm volatile (
++            \\ mov sp, %[initial_sp]
++            \\ bx %[entry]
++            :
++            : [initial_sp] "r" (initial_sp),
++              [entry] "r" (entry),
++            : .{ .memory = true });
++    } else if (builtin.cpu.arch == .x86) {
++        asm volatile (
++            \\ mov %[initial_sp], %esp
++            \\ jmp *%[entry]
++            :
++            : [initial_sp] "r" (initial_sp),
++              [entry] "r" (entry),
++            : .{ .memory = true });
+     }
+     unreachable;
+ }
+@@ -323,17 +460,11 @@
+     const fd = openRead(real_interp) orelse exitNow(127);
+     defer closeFd(fd);
+ 
+-    var header: Elf64_Ehdr = undefined;
+-    if (!readExact(fd, std.mem.asBytes(&header), 0) or !elfHeaderValid(&header)) exitNow(127);
+-    const phdr_bytes = std.math.mul(usize, @intCast(header.e_phnum), @sizeOf(Elf64_Phdr)) catch exitNow(127);
+-    const phdr_end = std.math.add(u64, header.e_phoff, @intCast(phdr_bytes)) catch exitNow(127);
+-    if (phdr_end > 16 * 1024 * 1024) exitNow(127);
+-
+-    var phdrs: [MAX_PHDRS]Elf64_Phdr = undefined;
+-    const used_phdrs = phdrs[0..@intCast(header.e_phnum)];
+-    if (!readExact(fd, std.mem.sliceAsBytes(used_phdrs), header.e_phoff)) exitNow(127);
+-
+-    const loaded = mapRealInterpreter(fd, &header, used_phdrs) orelse exitNow(127);
++    const header = readEhdr(fd) orelse exitNow(127);
++    var phdr_storage: [MAX_PHDRS]Phdr = undefined;
++    const phdrs = readPhdrs(fd, header, &phdr_storage) orelse exitNow(127);
++
++    const loaded = mapRealInterpreter(fd, &header, phdrs) orelse exitNow(127);
+     const auxv = auxvFromStack(initial_sp) orelse exitNow(127);
+     var saw_base = false;
+     var i: usize = 0;
+@@ -341,7 +472,7 @@
+         const kind = auxv[i * 2];
+         if (kind == AT_NULL) break;
+         if (kind == AT_BASE) {
+-            auxv[i * 2 + 1] = loaded.bias;
++            auxv[i * 2 + 1] = @intCast(loaded.bias);
+             saw_base = true;
+         }
+     }
+@@ -363,7 +494,19 @@
+             \\ mov %rsp, %rdi
+             \\ jmp loaderMain
+         );
++    } else if (builtin.cpu.arch == .arm) {
++        asm volatile (
++            \\ mov r0, sp
++            \\ b loaderMain
++        );
++    } else if (builtin.cpu.arch == .x86) {
++        asm volatile (
++            \\ mov %esp, %eax
++            \\ and $-16, %esp
++            \\ push %eax
++            \\ call loaderMain
++        );
+     } else {
+-        @compileError("PT_INTERP loader currently supports aarch64 and x86_64 only");
+-    }
+-}
++        @compileError("PT_INTERP loader does not support this architecture");
++    }
++}

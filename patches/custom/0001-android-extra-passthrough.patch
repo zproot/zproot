@@ -1,0 +1,20 @@
+--- a/src/path/prefix.zig
++++ b/src/path/prefix.zig
+@@ -2,6 +2,7 @@
+ 
+ const passthrough = [_][]const u8{
+     "/proc", "/sys", "/dev", "/system", "/apex", "/vendor", "/linkerconfig",
++    "/odm", "/product", "/system_ext",
+ };
+ 
+ pub var rootfs_buf: [512]u8 = undefined;
+--- a/src/compat/android.zig
++++ b/src/compat/android.zig
+@@ -21,6 +21,7 @@
+     const roots = [_][]const u8{
+         "/proc", "/sys",    "/dev",          "/system",
+         "/apex", "/vendor", "/linkerconfig",
++        "/odm", "/product", "/system_ext",
+     };
+     for (roots) |r| {
+         if (std.mem.startsWith(u8, path, r)) {

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Install to .git/hooks/prepare-commit-msg. Appends the clean-room
+# contribution checklist to commit message templates (not to -m messages).
+set -euo pipefail
+
+msg_file="$1"
+source="${2:-}"
+[ "$source" = "message" ] && exit 0
+[ "$source" = "merge" ] && exit 0
+
+if ! grep -q 'Clean-room statement' "$msg_file"; then
+    cat >> "$msg_file" <<'EOF'
+
+# Clean-room statement (required by docs/clean-room/clean-room.md):
+# I have not read the source code of proot, termux-proot, proot-distro, or oonid/pr.
+# This contribution is written from the Linux man pages, the ELF specification,
+# and public PRoot documentation.
+EOF
+fi

@@ -1,0 +1,20 @@
+{
+  "version": "0.1.0",
+  "status": "planned",
+  "zig_version": "0.16.0",
+  "license": "MIT",
+  "artifacts": [
+    "zproot",
+    "zproot-loader",
+    "SHA256SUMS"
+  ],
+  "targets": [
+    "aarch64-linux-android",
+    "arm-linux-android",
+    "x86_64-linux-android",
+    "x86-linux-android",
+    "aarch64-linux-musl",
+    "x86_64-linux-musl"
+  ],
+  "build_command": "VERSION=v0.1.0 bash scripts/release/release.sh"
+}

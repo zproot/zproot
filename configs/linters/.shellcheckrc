@@ -1,0 +1,4 @@
+# zproot shell scripts target bash and source shared helpers dynamically.
+shell=bash
+enable=all
+disable=SC1090,SC1091

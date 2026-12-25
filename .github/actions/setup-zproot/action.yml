@@ -1,0 +1,22 @@
+name: Setup zproot build environment
+description: Install Zig 0.16.0 and build the host tracer plus test helpers.
+runs:
+  using: composite
+  steps:
+    - name: Setup Zig
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.16.0
+
+    - name: Verify Zig version
+      shell: bash
+      run: |
+        version="$(zig version)"
+        if [ "$version" != "0.16.0" ]; then
+          echo "expected Zig 0.16.0, got $version" >&2
+          exit 1
+        fi
+
+    - name: Build host artifacts
+      shell: bash
+      run: zig build && zig build path-driver && zig build path-bench

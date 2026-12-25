@@ -1,0 +1,13 @@
+/etc/passwd
+/usr/bin/sh
+/a//./b/../c
+/../../etc
+/data/rootfs/bin/sh
+/data/rootfs/../etc
+/proc/self/status
+/dev/null
+///
+/a/b/
+/file/.
+/file/..
+data/rootfs/etc

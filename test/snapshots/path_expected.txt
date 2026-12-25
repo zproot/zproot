@@ -1,0 +1,13 @@
+/etc/passwd => /data/rootfs/etc/passwd
+/usr/bin/sh => /data/rootfs/usr/bin/sh
+/a//./b/../c => /data/rootfs/a/b/../c
+/../../etc => /data/rootfs/etc
+/data/rootfs/bin/sh => /data/rootfs/data/rootfs/bin/sh
+/data/rootfs/../etc => /data/rootfs/data/rootfs/../etc
+/proc/self/status => /data/rootfs/proc/self/status
+/dev/null => /data/rootfs/dev/null
+/// => /data/rootfs/
+/a/b/ => /data/rootfs/a/b/
+/file/. => /data/rootfs/file/
+/file/.. => /data/rootfs/file/../
+data/rootfs/etc => REJECT
